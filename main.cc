@@ -24,9 +24,8 @@ using Monomial = std::vector<int32_t>;
 using Polynomial = std::vector<std::pair<Monomial, int32_t>>;
 
 data_gens_ff_t *GetMSolveGens(const int32_t field_char,
-                              const std::vector<std::string> &var_names,
+                              const int num_variables,
                               const std::vector<Polynomial> &generators) {
-  const int num_variables = var_names.size();
   auto msolve_gens = (data_gens_ff_t *)(malloc(sizeof(data_gens_ff_t)));
   msolve_gens->nvars = num_variables;
   msolve_gens->elim = 0;
@@ -43,15 +42,15 @@ data_gens_ff_t *GetMSolveGens(const int32_t field_char,
   msolve_gens->rand_linear = 0;
   msolve_gens->random_linear_form = NULL;
 
-  msolve_gens->vnames = (char **)(malloc(sizeof(char *) * num_variables));
-  for (int i = 0; i < num_variables; i++) {
-    msolve_gens->vnames[i] =
-        (char *)(malloc(sizeof(char) * (var_names[i].length() + 1)));
-    for (int j = 0; j < var_names[i].length(); j++) {
-      msolve_gens->vnames[i][j] = var_names[i][j];
-    }
-    msolve_gens->vnames[i][var_names[i].length()] = '\0';
-  }
+  msolve_gens->vnames = (char **)(calloc(num_variables, sizeof(char*)));
+  // for (int i = 0; i < num_variables; i++) {
+  //   msolve_gens->vnames[i] =
+  //       (char *)(malloc(sizeof(char) * (var_names[i].length() + 1)));
+  //   for (int j = 0; j < var_names[i].length(); j++) {
+  //     msolve_gens->vnames[i][j] = var_names[i][j];
+  //   }
+  //   msolve_gens->vnames[i][var_names[i].length()] = '\0';
+  // }
 
   msolve_gens->lens = (int32_t *)(malloc(sizeof(int32_t) * generators.size()));
   for (size_t i = 0; i < generators.size(); i++) {
@@ -77,20 +76,6 @@ data_gens_ff_t *GetMSolveGens(const int32_t field_char,
   msolve_gens->mpz_cfs = NULL;
 
   return msolve_gens;
-}
-
-void FreeMSolveGensZp(data_gens_ff_t *msolve_gens) {
-  assert(msolve_gens->random_linear_form == NULL);
-  for (int i = 0; i < msolve_gens->nvars; i++) {
-    free(msolve_gens->vnames[i]);
-  }
-  free(msolve_gens->vnames);
-  free(msolve_gens->lens);
-  free(msolve_gens->exps);
-  free(msolve_gens->cfs);
-  assert(msolve_gens->mpz_cfs == NULL);
-
-  free(msolve_gens);
 }
 
 Polynomial GetPolynomial(int num_variables, const Json::Value& config) {
@@ -215,79 +200,58 @@ void ParseMSolveGroebnerBasis(const data_gens_ff_t *gens, const bs_t *const bs,
   }
 }
 
+void MSolveF4Zp(const int32_t field_char, const int32_t num_variables,
+                const std::vector<Polynomial> &generators,
+                std::vector<Polynomial> &groebner_basis) {
+  auto gens = GetMSolveGens(field_char, num_variables, generators);
 
-int main() {
-  data_gens_ff_t* gens = NULL;
-  {
-    int32_t field_char = -1;
-    std::vector<std::string> var_names;
-    std::vector<Polynomial> generators;
+  int *invalid_gens = NULL;
 
-    ReadSystem(std::filesystem::path(EXAMPLE_DIR) / "cyclic5-16.json",
-               field_char, var_names, generators);
-    gens = GetMSolveGens(field_char, var_names, generators);
-  }
-
-  char output_file [] = "/home/hans/Program/Test/msolve-test/examples/cyclic5-16.res";
-
-  int32_t ht_size;
-  int32_t nr_threads;
-  int32_t max_nr_pairs;
-  int32_t elim_block_len;
-  int32_t reset_ht;
-  int32_t la_option;
-  int32_t use_signatures;
-  int32_t info_level;
-  int32_t pbm_file;
-
-  printf("nvars = %d\n", gens->nvars);
-  printf("elim = %d\n", gens->elim);
-  printf("ngens = %d\n", gens->ngens);
-  printf("nterms = %d\n", gens->nterms);
-  printf("field_char = %d\n", gens->field_char);
-  printf("change_var_order = %d\n", gens->change_var_order);
-  printf("linear_form_base_coef = %d\n", gens->linear_form_base_coef);
-  printf("rand_linear = %d\n", gens->rand_linear);
-
+  const void *cfs = gens->cfs;
   const int32_t *lens = gens->lens;
-  const int32_t *exps = gens->exps;
-  uint32_t field_char = gens->field_char;
-  const void *cfs = gens->mpz_cfs;
-  if (gens->field_char) {
-    cfs = gens->cfs;
-  } else {
-    cfs = gens->mpz_cfs;
-  }
-  int mon_order = 0;
+  uint32_t field_char_unsigned =
+      gens->field_char; // I don't know they require unsigned integer when they
+                        // are validating
+  int mon_order = 0; // graded reverse lex
+  int32_t elim_block_len = 0; // no elimination
   int32_t nr_vars = gens->nvars;
   int32_t nr_gens = gens->ngens;
-  int reduce_gb = 1;
   int32_t nr_nf = 0;
+  int32_t ht_size = 17;
+  int32_t nr_threads = 1;
+  int32_t max_nr_pairs = 0;
+  int32_t reset_ht = 0;
+  int32_t la_option = 2; // exact sparse
+  int32_t use_signatures = 0; // use F4, not F5
+  int32_t reduce_gb = 1;
+  int32_t truncate_lifting = 0;
+  int32_t info_level = 0; // no output
 
   /* initialize stuff */
   md_t *st = allocate_meta_data();
-
-  int truncate_lifting = 0;
-  int *invalid_gens = NULL;
-  int res = validate_input_data(
-    &invalid_gens, cfs, lens, &field_char, &mon_order, &elim_block_len,
-    &nr_vars, &nr_gens, &nr_nf, &ht_size, &nr_threads, &max_nr_pairs,
-    &reset_ht, &la_option, &use_signatures, &reduce_gb, &truncate_lifting,
-    &info_level);
-
-  const uint32_t prime_start = (uint32_t)(1) << 30;
-  const int32_t nr_primes = nr_threads;
+  int res = validate_input_data(&invalid_gens, cfs, lens, &field_char_unsigned,
+                                &mon_order, &elim_block_len, &nr_vars, &nr_gens,
+                                &nr_nf, &ht_size, &nr_threads, &max_nr_pairs,
+                                &reset_ht, &la_option, &use_signatures,
+                                &reduce_gb, &truncate_lifting, &info_level);
+  for (int i = 0; i < gens->ngens; i++) {
+    if (invalid_gens[i]) {
+      std::cerr << "Invalid generator " << i << std::endl;
+    }
+  }
 
   /* all data is corrupt */
   if (res == -1) {
-    fprintf(stderr, "Invalid input generators, msolve now terminates.\n");
     free(st);
     free(invalid_gens);
-    exit(-1);
+    throw std::invalid_argument("Invalid meta data");
   }
-  /* checks and set all meta data. if a nonzero value is returned then
-   * some of the input data is corrupted. */
 
+  const int32_t *exps = gens->exps;
+  const uint32_t prime_start = (uint32_t)(1) << 30; // I don't think this is used ...
+  const int32_t nr_primes = nr_threads;
+
+  int32_t pbm_file = 0;
   if (check_and_set_meta_data_trace(
         st, lens, exps, cfs, invalid_gens, field_char, mon_order,
         elim_block_len, nr_vars, nr_gens, nr_nf, ht_size, nr_threads,
@@ -295,57 +259,66 @@ int main() {
         prime_start, nr_primes, pbm_file, 0 /*truncate_lifting */,
         info_level)) {
     free(st);
-    exit(-1);
+    free(invalid_gens);
+    throw std::invalid_argument("Invalid meta tada");
   }
 
-  /* lucky primes */
-  primes_t *lp = (primes_t *)calloc(st->nthrds, sizeof(primes_t));
-
-  bs_t *bs_qq = initialize_basis(st, NULL);
+  bs_t *bs = initialize_basis(st, NULL);
 
   /* read in ideal, move coefficients to integers */
-  import_input_data(bs_qq, st, 0, st->ngens_input, lens, exps, cfs,
-                    invalid_gens);
-  //free(invalid_gens);
+  import_input_data(bs, st, 0, st->ngens_input, lens, exps, cfs, invalid_gens);
+  free(invalid_gens);
   invalid_gens = NULL;
 
-  print_initial_statistics(stdout, st);
+  // print_initial_statistics(stdout, st);
 
   /* for faster divisibility checks, needs to be done after we have
    * read some input data for applying heuristics */
-  calculate_divmask(bs_qq->ht);
+  calculate_divmask(bs->ht);
 
   /* sort initial elements, smallest lead term first */
-  sort_r(bs_qq->hm, (unsigned long)bs_qq->ld, sizeof(hm_t *), initial_input_cmp,
-         bs_qq->ht);
-  if (gens->field_char == 0) {
-    remove_content_of_initial_basis(bs_qq);
-    /* generate lucky prime numbers */
-    generate_lucky_primes(lp, bs_qq, st->prime_start, st->nthrds);
-  } else {
-    lp->old = 0;
-    lp->ld = 1;
-    lp->p = (uint32_t*) calloc(1, sizeof(uint32_t));
-    normalize_initial_basis(bs_qq, st->fc);
-  }
+  sort_r(bs->hm, (unsigned long)bs->ld, sizeof(hm_t *), initial_input_cmp,
+         bs->ht);
+  normalize_initial_basis(bs, st->fc);
 
   int32_t err = 0;
-  core_gba(bs_qq, st, &err, gens->field_char);
+  core_gba(bs, st, &err, gens->field_char);
 
   if (err) {
-    exit(-1);
+    free_data_gens(gens);
+    free_basis(&bs);
+    free(st);
+    throw std::logic_error("Msolve F4 fails!");
   }
-  st->print_gb = 2;
 
-  std::vector<Polynomial> groebner_basis;
-  ParseMSolveGroebnerBasis(gens, bs_qq, st, groebner_basis);
+  ParseMSolveGroebnerBasis(gens, bs, st, groebner_basis);
+
+  // Clean up
+  free_data_gens(gens);
+  free_basis(&bs);
+  free(st); // This seems to be enough bc all pointers in st are NULL and all
+            // references are doing it this way.
+}
+
+
+int main() {
+  int32_t field_char = -1;
+  std::vector<std::string> var_names;
+  std::vector<Polynomial> generators, groebner_basis;
+
+  ReadSystem(std::filesystem::path(EXAMPLE_DIR) / "cyclic5-16.json",
+             field_char, var_names, generators);
+
+  const int num_variables = var_names.size();
+
+  MSolveF4Zp(field_char, num_variables, generators, groebner_basis);
 
   for (const auto &polynomial : groebner_basis) {
     for (const auto &[monomial, coeff] : polynomial) {
       std::cout << " + (" << coeff << ") ";
-      for (int i = 0; i < gens->nvars; i++) {
+      for (int i = 0; i < num_variables; i++) {
         if (monomial[i] > 0) {
-          std::cout << gens->vnames[i];
+          std::cout << var_names[i];
           if (monomial[i] > 1) {
             std::cout << "^" << monomial[i];
           }
