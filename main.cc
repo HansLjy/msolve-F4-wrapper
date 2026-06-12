@@ -1,4 +1,18 @@
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <json/value.h>
+#include <stdexcept>
+#include <string>
 #include <gmp.h>
+#include <utility>
+#include <vector>
+#include "json/json.h"
 
 extern "C" {
 
@@ -8,52 +22,6 @@ extern "C" {
 
 
 namespace msolve {
-
-static inline void store_exponent(const char *term, data_gens_ff_t *gens, int32_t pos)
-{
-  len_t i, j, k;
-
-  len_t op = 0;
-  char *var = NULL;
-  char *ev  = NULL;
-  for (i = 0; i < strlen(term)+1; ++i) {
-    if (term[i] == '*' || i == strlen(term)) {
-      j = op;
-      while (j < i && term[j] != '^') {
-        ++j;
-      }
-      if (term[j-1] == ',') {
-        --j;
-      }
-      while(term[op] == ' ' || term[op] == '+' || term[op] == '-') {
-        ++op;
-      }
-      var = (char*) realloc(var, sizeof(char)*(j-op+1));
-      memcpy(var, term+op, j-op);
-      var[j-op] = '\0';
-      if (term[j] == '^') {
-        ev = (char*) realloc(ev, (sizeof(char)*(i-j)));
-        ev = (char*) memcpy(ev, term+(j+1), i-j-1);
-        ev[i-j-1] = '\0';
-      } else {
-        ev = (char*) realloc(ev, (sizeof(char)*2));
-        ev[0] = '1';
-        ev[1] ='\0';
-      }
-      for (k = 0; k < gens->nvars; ++k) {
-        if (strcmp(gens->vnames[k], var) == 0) {
-          ((gens->exps) + pos)[k] = strtol(ev, NULL, 10);
-          break;
-        }
-      }
-      op = i+1;
-    }
-  }
-  free(var);
-  free(ev);
-}
-
-
 
 static inline void display_monomial(FILE *file, data_gens_ff_t *gens, int64_t pos,
                                     int32_t **bexp){
@@ -365,409 +333,6 @@ static void print_ff_basis_data(
   }
 }
 
-static int32_t get_nvars(const char *fn)
-{
-  FILE * fh = fopen(fn, "r");
-  char * line = NULL;
-  char * line2 = NULL;
-  size_t len;
-  nvars_t nvars = -1;
-
-  /* number of variables is read from first line, it is 1 + (number of commata) */
-  if (getline(&line, &len, fh) != -1)
-  {
-    nvars = 1;
-    line2 = strchr(line, ',');
-    while (line2 != NULL)
-    {
-      nvars++;
-      // line points to a comma, which must be followed by one or more characters
-      // --> line+1 is valid
-      line2 = strchr(line2+1, ',');
-    }
-  }
-
-  free(line);
-  free(line2);
-  fclose(fh);
-
-  return nvars;
-}
-
-/**
- * Checks if a null-or-delim-terminated string is just empty
- * ("only whitespaces" counts as empty)
- *
- * \return 1 if the line is empty, else 0
- */
-static inline int is_line_empty(const char *line, const char delim) {
-  while (*line != '\0' && *line != ',') {
-    if (!isspace(*line))
-      return 0;
-    line++;
-  }
-  return 1;
-}
-
-static int32_t get_ngenerators(char *fn)
-{
-  int32_t ngens = 0;
-  char *line  = NULL;
-  size_t len;
-  FILE *fh  = fopen(fn,"r");
-
-  /* 1st and 2nd lines are ignored; still check all went fine */
-  if (   getline(&line, &len, fh) == -1
-         || getline(&line, &len, fh) == -1)
-    ngens = -1;
-
-  /* go through subsequent lines, not counting empty ones */
-  else
-    while(getdelim(&line, &len, ',', fh) != -1)
-      if (! is_line_empty(line, ','))
-        ngens++;
-
-  free(line);
-  fclose(fh);
-
-  return ngens;
-}
-
-
-static inline char *get_variable_name(const char *line, char **prev_pos)
-{
-  const char comma_splicer  = ',';
-
-  char *tmp_var;
-  char *curr_pos  = strchr(*prev_pos, comma_splicer);
-  if (curr_pos != NULL) {
-    size_t var_diff   = (size_t)(curr_pos - *prev_pos);
-    tmp_var = (char *)malloc((var_diff + 1) * sizeof(char));
-    memcpy(tmp_var, *prev_pos, var_diff);
-    tmp_var[var_diff] = '\0';
-    *prev_pos = curr_pos+1;
-  } else { /** we are at the last variable */
-    int prev_idx    = (int)(*prev_pos - line);
-    int curr_idx    = (int)(strlen(line)+1);
-    size_t var_diff = (size_t)(curr_idx - prev_idx);
-    tmp_var = (char *)malloc((var_diff + 1) * sizeof(char));
-    memcpy(tmp_var, *prev_pos, var_diff);
-    tmp_var[var_diff] = '\0';
-  }
-
-  /** trim variable, remove blank spaces */
-  char *tmp_var_begin, *tmp_var_end;
-  tmp_var_begin = tmp_var_end =  tmp_var;
-  while (isspace(*tmp_var_begin))
-    tmp_var_begin++;
-  if (*tmp_var_begin != 0) {
-    while (*tmp_var_end)
-      tmp_var_end++;
-    do {
-      tmp_var_end--;
-    } while (isspace(*tmp_var_end));
-  }
-  int fin_len  = (int)(tmp_var_end - tmp_var_begin + 1);
-  size_t final_length = 0;
-  if (fin_len > 0)
-    final_length  = (size_t)fin_len;
-  char *final_var   = (char *)malloc((final_length+1) * sizeof(char));
-  memcpy(final_var, tmp_var_begin, final_length);
-  final_var[final_length] = '\0';
-
-  free(tmp_var);
-  return final_var;
-}
-
-static inline nelts_t get_number_of_terms(char *line)
-{
-  const char add_splicer        = '+';
-  const char minus_splicer      = '-';
-  const char whitespace_splicer = ' ';
-  char *tmp = NULL;
-  nelts_t nterms  = 1;
-  /** remove useless whitespaces at the beginning */
-  int i = 0;
-  while (strncmp(&whitespace_splicer, line+i, 1) == 0)
-    i++;
-  /** check if first non-whitespace char is "-", set term counter -1 in this case */
-  if (strncmp(&minus_splicer, line+i, 1) == 0)
-    nterms--;
-  /** now count terms */
-  tmp = strchr(line, add_splicer);
-  while (tmp != NULL) {
-    nterms++;
-    tmp = strchr(tmp+1, add_splicer);
-  }
-  tmp = strchr(line, minus_splicer);
-  while (tmp != NULL) {
-    nterms++;
-    tmp = strchr(tmp+1, minus_splicer);
-  }
-  //MS que faire si dans la ligne on a 0*x+0*y ?
-  return nterms;
-}
-
-
-static void get_variables(FILE *fh, char * line, int max_line_size,
-                          int32_t *nr_vars, data_gens_ff_t *gens, char **vnames){
-  long i;
-  char *tmp = NULL;
-  if (fgets(line, max_line_size, fh) != NULL) {
-    tmp = line;
-  } else {
-    fprintf(stderr,"Bad file format (variable names).\n");
-    /* free(vnames);
-     * free(line); */
-    fclose(fh);
-    exit(1);
-  }
-  for (i=0; i<(*nr_vars); ++i) {
-    vnames[i]  = get_variable_name(line, &tmp);
-  }
-  gens->vnames = vnames;
-
-}
-
-static void get_characteristic(FILE *fh, char * line, int max_line_size,
-                               int32_t *field_char, char **vnames){
-  *field_char = 0;
-
-  if(fgets(line, max_line_size, fh) != NULL){
-    int64_t tmp_mod = atol(line);
-    if(tmp_mod >= 0){
-      *field_char = (int32_t) tmp_mod;
-      if(tmp_mod > 2147483647){
-        fprintf(stderr, "Warning: characteristic must be 0 or < 2^31\n");
-        free(vnames);
-        free(line);
-        fclose(fh);
-        exit(1);
-      }
-    }
-    else{
-      fprintf(stderr, "Bad file format (characteristic)\n");
-      free(vnames);
-      free(line);
-      fclose(fh);
-      exit(1);
-    }
-  }
-
-}
-
-static void trim_polynomial(char *poly) {
-  /*
-   * WW: The function trims the input, supposedly a polynomial,
-   * in a possibly too trivial way, but is left as is for
-   * backward compatibility.
-   *
-   * For example, trim_polynomial converts "x 1, pi/2" to "x1",
-   * even when the former is not a valid polynomial.
-   * This actually mimics the behavior of msolve v0.7.5,
-   * for which the following is a valid input:
-   *   x1
-   *   0
-   *   x 1, pi/2
-   *
-   * Ideally, in a future version, we should throw an error if the
-   * input is not a valid polynomial.
-   */
-  size_t k = 0;
-  for (size_t j = 0; poly[j] != '\0'; j++) {
-    if (poly[j] == ',') {
-      break;
-    }
-    if (!isspace(poly[j])) {
-      poly[k++] = poly[j];
-    }
-  }
-  poly[k] = '\0';
-}
-
-static void remove_newlines(char *line, ssize_t *len) {
-  while (*len && line[*len - 1] == '\0') {
-    (*len)--;
-  }
-  while (*len && isspace(line[*len - 1])) {
-    line[--(*len)] = '\0';
-  }
-  for (size_t i = 0; i < *len; i++) {
-    if (line[i] == '\n' || line[i] == '\r') {
-      line[i] = ' ';
-    }
-  }
-}
-
-static void remove_trailing_delim(char *line, ssize_t *len, char delim) {
-  if (*len > 0 && line[*len - 1] == delim) {
-    line[--(*len)] = '\0';
-  }
-}
-
-static void get_nterms_and_all_nterms(FILE *fh,
-                                      int max_line_size, data_gens_ff_t *gens,
-                                      int32_t *nr_gens, nelts_t *nterms, nelts_t *all_nterms){
-
-  char *line  = NULL;
-  size_t size;
-  ssize_t len;
-  for (int32_t i = 0; i < *nr_gens; i++) {
-    do {
-      len = getdelim(&line, &size, ',', fh);
-    } while (len != -1 && is_line_empty(line, ','));
-    if (i < *nr_gens - 1) {
-      remove_trailing_delim(line, &len, ',');
-    }
-    remove_newlines(line, &len);
-    trim_polynomial(line);
-    *nterms  = get_number_of_terms(line);
-    gens->lens[i] = *nterms;
-    *all_nterms += *nterms;
-  }
-  free(line);
-  gens->nterms = *all_nterms;
-}
-
-
-static inline void get_term(const char *line, char **prev_pos,
-                            char **term, size_t *term_size)
-{
-  /** note that maximal term length we handle */
-  const char add_splicer    = '+';
-  const char minus_splicer  = '-';
-
-  char *start_pos;
-  char *curr_pos_add    = strchr(*prev_pos, add_splicer);
-  char *curr_pos_minus  = strchr(*prev_pos, minus_splicer);
-  if (curr_pos_minus == line)
-    curr_pos_minus  = strchr(*prev_pos+1, minus_splicer);
-
-  if (*prev_pos != line)
-    start_pos = *prev_pos - 1;
-  else
-    start_pos = *prev_pos;
-
-  if (curr_pos_add != NULL && curr_pos_minus != NULL) {
-    size_t term_diff_add   = (size_t)(curr_pos_add - start_pos);
-    size_t term_diff_minus = (size_t)(curr_pos_minus - start_pos);
-    /** if "-" is the first char in the line, we have to adjust the
-     * if minus is nearer */
-    if (term_diff_add > term_diff_minus) {
-      if( term_diff_minus >= *term_size){
-        fprintf(stderr, "Too large input integers, exit...\n");
-        exit(1);
-      }
-      memcpy(*term, start_pos, term_diff_minus);
-      (*term)[term_diff_minus]  = '\0';
-      *prev_pos                 = curr_pos_minus+1;
-      return;
-      /** if plus is nearer */
-    } else {
-      if(term_diff_add >= *term_size){
-        fprintf(stderr, "Too large input integers, exit...\n");
-        exit(1);
-      }
-      memcpy(*term, start_pos, term_diff_add);
-      (*term)[term_diff_add]  = '\0';
-      *prev_pos               = curr_pos_add+1;
-      return;
-    }
-  } else {
-    if (curr_pos_add != NULL) {
-      size_t term_diff_add   = (size_t)(curr_pos_add - start_pos);
-      if(term_diff_add >= *term_size){
-        fprintf(stderr, "Too large input integers, exit...\n");
-        exit(1);
-      }
-      memcpy(*term, start_pos, term_diff_add);
-      (*term)[term_diff_add]  = '\0';
-      *prev_pos               = curr_pos_add+1;
-      return;
-    }
-    if (curr_pos_minus != NULL) {
-      size_t term_diff_minus = (size_t)(curr_pos_minus - start_pos);
-      if(term_diff_minus >= *term_size){
-        fprintf(stderr, "Too large input integers, exit...\n");
-        exit(1);
-      }
-      memcpy(*term, start_pos, term_diff_minus);
-      (*term)[term_diff_minus]  = '\0';
-      *prev_pos                 = curr_pos_minus+1;
-      return;
-    }
-    if (curr_pos_add == NULL && curr_pos_minus == NULL) {
-      size_t prev_idx  = (size_t)(start_pos - line);
-      size_t term_diff = strlen(line) + 1 - prev_idx;
-      if(term_diff >= *term_size){
-        fprintf(stderr, "Too large input integers, exit...\n");
-        exit(1);
-      }
-      memcpy(*term, start_pos, term_diff);
-      (*term)[term_diff]  = '\0';
-      return;
-    }
-  }
-}
-
-
-/*assumes that coeffs in file fit in word size */
-static int get_coefficient_ff_and_term_from_line(char *line, int32_t nterms,
-                                                 int32_t field_char,
-                                                 data_gens_ff_t *gens, int32_t pos){
-  char *prev_pos = NULL;
-  size_t term_size = 50000;
-  char *term  = (char *)malloc(term_size * sizeof(char));
-  int64_t cf_tmp  = 0; /** temp for coefficient value, possibly coeff is negative. */
-
-  prev_pos = line;
-  get_term(line, &prev_pos, &term, &term_size);
-  if(term != NULL){
-    int32_t iv_tmp  = (int32_t)strtol(term, NULL, 10);
-    if (iv_tmp == 0) {
-      switch (term[0]) {
-      case '0':
-        iv_tmp = 0;
-        break;
-      case '-':
-        iv_tmp = -1;
-        break;
-      default:
-        iv_tmp = 1;
-        break;
-      }
-    }
-    while (iv_tmp < 0) {
-      iv_tmp  +=  field_char; //MS change int -> long int
-    }
-    gens->cfs[pos]  = (int32_t)iv_tmp;
-    store_exponent(term, gens, pos*gens->nvars);
-    for(int j = 1; j < nterms; j++){
-      get_term(line, &prev_pos, &term, &term_size);
-      if (term != NULL) {
-        cf_tmp  = (int64_t)strtol(term, NULL, 10);
-
-        if (cf_tmp == 0) {
-          if (term[0] == '-') {
-            cf_tmp = -1;
-          } else {
-            cf_tmp = 1;
-          }
-        }
-        while (cf_tmp < 0) {
-          cf_tmp  += field_char;
-        }
-        gens->cfs[pos+j] = (int32_t)(cf_tmp % field_char);
-        store_exponent(term, gens, (pos+j)*gens->nvars);
-      }
-      //      store_exponent(term, basis, ht);
-    }
-    free(term);
-    return 0;
-  }
-  free(term);
-  return 1;
-}
 
 static void beginning_strterm_to_mpz(char *str, mpz_t *num, mpz_t *den){
   /* fprintf(stderr, "TERM = %s\n", str); */
@@ -832,189 +397,6 @@ static void inner_strterm_to_mpz(char *str, mpz_t *num, mpz_t *den){
   }
   free(buf);
   mpq_clear(tmp);
-}
-
-static int get_coefficient_mpz_and_term_from_line(char *line, int32_t nterms,
-                                                  int32_t field_char,
-                                                  data_gens_ff_t *gens, int32_t pos){
-  char *prev_pos = NULL;
-  size_t term_size = 50000;
-  char *term  = (char *)malloc(term_size * sizeof(char));
-
-  prev_pos = line;
-  get_term(line, &prev_pos, &term, &term_size);
-  if(term != NULL){
-
-    beginning_strterm_to_mpz(term, gens->mpz_cfs[pos], gens->mpz_cfs[pos+1]);
-    store_exponent(term, gens, pos/2*gens->nvars);
-    for(int j = 2; j < 2*nterms; j+=2){
-      get_term(line, &prev_pos, &term, &term_size);
-      inner_strterm_to_mpz(term, gens->mpz_cfs[pos+j], gens->mpz_cfs[pos+j+1]);
-      store_exponent(term, gens, ((pos+j)/2)*gens->nvars);
-    }
-    free(term);
-    return 0;
-  }
-  free(term);
-
-  return 1;
-}
-
-static void get_coeffs_and_exponents_ff32(FILE *fh, nelts_t all_nterms,
-                                          int32_t *nr_gens, data_gens_ff_t *gens){
-  int32_t pos = 0;
-  size_t size;
-  ssize_t len;
-
-  char *line  = NULL;
-  if(getline(&line, &size, fh) !=-1){
-  }
-  if(getline(&line, &size, fh) !=-1){
-  }
-
-  gens->cfs = (int32_t *)(malloc(sizeof(int32_t) * all_nterms));
-  gens->exps = (int32_t *)calloc(all_nterms * gens->nvars, sizeof(int32_t));
-  for (int32_t i = 0; i < *nr_gens; i++) {
-    do {
-      len = getdelim(&line, &size, ',', fh);
-    } while (len != -1 && is_line_empty(line, ','));
-    if (i < *nr_gens - 1) {
-      remove_trailing_delim(line, &len, ',');
-    }
-    remove_newlines(line, &len);
-    trim_polynomial(line);
-    if(get_coefficient_ff_and_term_from_line(line, gens->lens[i], gens->field_char,
-                                             gens, pos)){
-      fprintf(stderr, "Error when reading file (exit but things need to be free-ed)\n");
-      free(line);
-      fclose(fh);
-      exit(1);
-    }
-    pos += gens->lens[i];
-  }
-  free(line);
-}
-
-
-static void get_coeffs_and_exponents_mpz(FILE *fh, nelts_t all_nterms,
-                                         int32_t *nr_gens, data_gens_ff_t *gens){
-  int32_t pos = 0;
-  size_t size;
-  ssize_t len;
-
-  char *line  = NULL;
-  if(getline(&line, &size, fh) !=-1){
-  }
-  if(getline(&line, &size, fh) !=-1){
-  }
-
-  gens->cfs = (int32_t*)(malloc(sizeof(int32_t) * all_nterms));
-
-  gens->mpz_cfs = (mpz_t **)(malloc(sizeof(mpz_t *) * 2 * all_nterms));
-  for(long i = 0; i < 2 * all_nterms; i++){
-    gens->mpz_cfs[i]  = (mpz_t *)malloc(sizeof(mpz_t));
-    mpz_init(*(gens->mpz_cfs[i]));
-  }
-
-  gens->exps = (int32_t *)calloc(all_nterms * gens->nvars, sizeof(int32_t));
-  for (int32_t i = 0; i < *nr_gens; i++) {
-    do {
-      len = getdelim(&line, &size, ',', fh);
-    } while (len != -1 && is_line_empty(line, ','));
-    if (i < *nr_gens - 1) {
-      remove_trailing_delim(line, &len, ',');
-    }
-    remove_newlines(line, &len);
-    trim_polynomial(line);
-    if(get_coefficient_mpz_and_term_from_line(line, gens->lens[i], gens->field_char,
-                                              gens, pos)){
-      fprintf(stderr, "Error when reading file (exit but things need to be free-ed)\n");
-      free(line);
-      fclose(fh);
-      exit(1);
-    }
-    pos += 2 * gens->lens[i];
-  }
-  free(line);
-}
-
-
-
-static inline void initialize_data_gens(int32_t nvars, int32_t ngens, int32_t field_char, data_gens_ff_t *gens){
-  gens->nvars = nvars;
-  gens->ngens = ngens;
-  gens->field_char = field_char;
-  gens->change_var_order  = -1;
-  gens->linear_form_base_coef = 0;
-  gens->rand_linear = 0;
-  gens->lens = (int32_t *)malloc(sizeof(int32_t) * ngens);
-}
-
-static int duplicate_vnames(char **vnames, int32_t nvars) {
-  int32_t i, j;
-
-  for (i = 1; i < nvars; ++i) {
-    for (j = 0; j < i; ++j) {
-      if (strcmp(vnames[i], vnames[j]) == 0) {
-        fprintf(stderr, "Duplicate variable name %s in input file.\n", vnames[i]);
-        return 1;
-      }
-    }
-  }
-
-  return 0;
-}
-
-//nr_gens is a pointer to the number of generators
-static inline void get_data_from_file(char *fn, int32_t *nr_vars,
-                                      int32_t *field_char,
-                                      int32_t *nr_gens, data_gens_ff_t *gens){
-  *nr_vars = get_nvars(fn);
-  if (*nr_vars == -1)
-    fprintf(stderr,"Bad file format (first line).\n");
-
-  *nr_gens = get_ngenerators(fn);
-  if (*nr_gens == -1)
-    fprintf(stderr,"Bad file format (generators).\n");
-
-  const int max_line_size  = 1073741824;
-  char *line  = (char *)malloc((nelts_t)max_line_size * sizeof(char));
-
-  FILE *fh  = fopen(fn,"r");
-
-  /** allocate memory for storing variable names */
-  char **vnames = (char **)malloc((*nr_vars) * sizeof(char *));
-  get_variables(fh, line, max_line_size, nr_vars, gens, vnames);
-  if (duplicate_vnames(vnames, *nr_vars) == 1) {
-    for(int32_t i = 0; i < *nr_vars; i++){
-      free(vnames[i]);
-    }
-    free(vnames);
-    free(line);
-    exit(1);
-  }
-  get_characteristic(fh, line, max_line_size, field_char, vnames);
-
-  initialize_data_gens(*nr_vars, *nr_gens, *field_char, gens);
-
-  nelts_t nterms, all_nterms = 0;
-  get_nterms_and_all_nterms(fh, max_line_size, gens, nr_gens,
-                            &nterms, &all_nterms);
-
-  fclose(fh);
-  fh = fopen(fn, "r");
-
-  if(gens->field_char){
-    get_coeffs_and_exponents_ff32(fh, all_nterms, nr_gens, gens);
-  }
-  else{
-    get_coeffs_and_exponents_mpz(fh, all_nterms, nr_gens, gens);
-  }
-
-  free(line);
-  fclose(fh);
-
-  return;
 }
 
 static inline void display_gens_ff(FILE *fh, data_gens_ff_t *gens){
@@ -1103,186 +485,176 @@ static inline void display_gens(FILE *fh, data_gens_ff_t *gens){
   }
 }
 
-static inline void get_poly_bin(FILE *file, mpz_upoly_t pol){
-  if(!fscanf(file, "%d\n", &pol->alloc)){
-    fprintf(stderr, "Issue when reading binary file (alloc = %d)\n", pol->alloc);
-    exit(1);
-  }
-
-  pol->coeffs = (mpz_t*) malloc(sizeof(mpz_t) * pol->alloc);
-  pol->length = pol->alloc;
-
-  for(int32_t i = 0; i < pol->length; i++){
-    mpz_init(pol->coeffs[i]);
-    if(!mpz_inp_raw(pol->coeffs[i], file)){
-      fprintf(stderr, "An error occurred when reading file (i=%d)\n", i);
-      exit(1);
-    }
-  }
-}
-
-static inline void get_poly(FILE *file, mpz_upoly_t pol){
-  if(!fscanf(file, "%d\n", &pol->alloc)){
-    fprintf(stderr, "Issue when reading binary file (alloc = %d)\n", pol->alloc);
-    exit(1);
-  }
-
-  pol->coeffs = (mpz_t*) malloc(sizeof(mpz_t) * pol->alloc);
-  pol->length = pol->alloc;
-  for(int32_t i = 0; i < pol->length; i++){
-    mpz_init(pol->coeffs[i]);
-    if(!mpz_inp_str(pol->coeffs[i], file, 10)){
-      fprintf(stderr, "An error occurred when reading file (i=%d)\n", i);
-      exit(1);
-    }
-  }
-}
-
-
-static inline void get_single_param_from_file_bin(FILE *file, mpz_param_t param){
-  get_poly_bin(file, param->elim);
-
-  get_poly_bin(file, param->denom);
-
-  if(!fscanf(file, "%d\n", &param->nvars)){
-    fprintf(stderr, "Issue when reading binary file (nvars)\n");
-    exit(1);
-  }
-
-  param->nsols = param->elim->length - 1;
-  param->dquot = param->elim->length - 1;
-
-  param->coords = (mpz_upoly_t*) malloc(sizeof(mpz_upoly_t) * param->nvars);
-  param->cfs = (mpz_t*) malloc(sizeof(mpz_t) * param->nvars);
-
-  for(int32_t i = 0; i < param->nvars - 1; i++){
-    get_poly_bin(file, param->coords[i]);
-
-    mpz_init(param->cfs[i]);
-    if(!mpz_inp_raw(param->cfs[i], file)){
-      fprintf(stderr, "An error occurred when reading file (lcm coord i=%d)\n", i);
-      exit(1);
-    }
-
-  }
-
-}
-
-static inline void get_single_param_from_file(FILE *file, mpz_param_t param){
-  get_poly(file, param->elim);
-
-  get_poly(file, param->denom);
-  if(!fscanf(file, "%d\n", &param->nvars)){
-    fprintf(stderr, "Issue when reading binary file (nvars)\n");
-    exit(1);
-  }
-
-  param->nsols = param->elim->length - 1;
-  param->dquot = param->elim->length - 1;
-
-  param->coords = (mpz_upoly_t*) malloc(sizeof(mpz_upoly_t) * param->nvars);
-  param->cfs = (mpz_t*) malloc(sizeof(mpz_t) * param->nvars);
-
-  for(int32_t i = 0; i < param->nvars - 1; i++){
-    get_poly(file, param->coords[i]);
-
-    mpz_init(param->cfs[i]);
-
-    if(!mpz_inp_str(param->cfs[i], file, 10)){
-      fprintf(stderr, "An error occurred when reading file (i=%d)\n", i);
-      exit(1);
-    }
-
-  }
-
-}
-
-static inline void get_params_from_file_bin(char *fn, mpz_param_array_t lparam){
-  FILE *file = fopen(fn,"r");
-  int32_t nb = 0;
-  if(!fscanf(file, "%d\n", &nb)){
-    fprintf(stderr, "Issue when reading binary file (nb = %d)\n", nb);
-    exit(1);
-  }
-  lparam->nb = nb;
-
-  lparam->params = (mpz_param_t*) malloc(sizeof(mpz_param_t) * lparam->nb);
-  for(int32_t i = 0; i < lparam->nb; i++){
-    get_single_param_from_file_bin(file, lparam->params[i]);
-  }
-  fclose(file);
-}
-
-static inline void get_params_from_file(char *fn, mpz_param_array_t lparam){
-  FILE *file = fopen(fn,"r");
-  int32_t nb = 0;
-  if(!fscanf(file, "%d\n", &nb)){
-    fprintf(stderr, "Issue when reading binary file (nb = %d)\n", nb);
-    exit(1);
-  }
-  lparam->nb = nb;
-
-  lparam->params = (mpz_param_t*) malloc(sizeof(mpz_param_t) * lparam->nb);
-  for(int32_t i = 0; i < lparam->nb; i++){
-    get_single_param_from_file(file, lparam->params[i]);
-  }
-  fclose(file);
-}
-
 }
 
 namespace msolve_internal {
 
-inline data_gens_ff_t *allocate_data_gens() {
-  data_gens_ff_t *gens = (data_gens_ff_t *)(malloc(sizeof(data_gens_ff_t)));
-  gens->lens = NULL;
-  gens->exps = NULL;
-  gens->cfs = NULL;
-  gens->mpz_cfs = NULL;
-  gens->random_linear_form = NULL;
-
-  gens->elim = 0;
-  return gens;
-}
-
-
-inline void initialize_data_gens(int32_t nvars, int32_t ngens,
-                                 int32_t field_char, data_gens_ff_t *gens) {
-  gens->nvars = nvars;
-  gens->ngens = ngens;
-  gens->field_char = field_char;
-  gens->change_var_order  = -1;
-  gens->linear_form_base_coef = 0;
-  gens->rand_linear = 0;
-  gens->lens = (int32_t *)malloc(sizeof(int32_t) * ngens);
-}
-
-inline void print_groebner_basis(files_gb *files, const data_gens_ff_t *gens,
+inline void print_groebner_basis(const data_gens_ff_t *gens,
                                  const bs_t *const bs, md_t *md,
                                  const int32_t fc) {
-  int32_t gfc = md->gfc;
-  md->gfc = fc;
-  msolve::print_ff_basis_data(files->out_file, "w", bs, bs->ht, md, gens,
-                              md->print_gb);
+  if (md->print_gb) {
+    int32_t gfc = md->gfc;
+    md->gfc = fc;
+    msolve::print_ff_basis_data(NULL, "w", bs, bs->ht, md, gens,
+                                md->print_gb);
 
-  md->gfc = gfc;
+    md->gfc = gfc;
+  }
 }
+
 
 } // namespace msolve_internal
 
 
+using Monomial = std::vector<int32_t>;
+using Polynomial = std::vector<std::pair<Monomial, int32_t>>;
+
+data_gens_ff_t *GetMSolveGens(const int32_t field_char,
+                              const std::vector<std::string> &var_names,
+                              const std::vector<Polynomial> &generators) {
+  const int num_variables = var_names.size();
+  auto msolve_gens = (data_gens_ff_t *)(malloc(sizeof(data_gens_ff_t)));
+  msolve_gens->nvars = num_variables;
+  msolve_gens->elim = 0;
+  msolve_gens->ngens = generators.size();
+
+  int total_terms = 0;
+  for (const auto &poly : generators) {
+    total_terms += poly.size();
+  }
+  msolve_gens->nterms = total_terms;
+  msolve_gens->field_char = field_char;
+  msolve_gens->change_var_order = -1;
+  msolve_gens->linear_form_base_coef = 0;
+  msolve_gens->rand_linear = 0;
+  msolve_gens->random_linear_form = NULL;
+
+  msolve_gens->vnames = (char **)(malloc(sizeof(char *) * num_variables));
+  for (int i = 0; i < num_variables; i++) {
+    msolve_gens->vnames[i] =
+        (char *)(malloc(sizeof(char) * (var_names[i].length() + 1)));
+    for (int j = 0; j < var_names[i].length(); j++) {
+      msolve_gens->vnames[i][j] = var_names[i][j];
+    }
+    msolve_gens->vnames[i][var_names[i].length()] = '\0';
+  }
+
+  msolve_gens->lens = (int32_t *)(malloc(sizeof(int32_t) * generators.size()));
+  for (size_t i = 0; i < generators.size(); i++) {
+    msolve_gens->lens[i] = generators[i].size();
+  }
+
+  msolve_gens->cfs = (int32_t *)(malloc(sizeof(int32_t) * total_terms));
+  msolve_gens->exps =
+      (int32_t *)(calloc(total_terms * num_variables, sizeof(int32_t)));
+
+  int pos = 0;
+  for (const auto &poly : generators) {
+    for (const auto &[exp, coeff] : poly) {
+      msolve_gens->cfs[pos] = coeff;
+      assert(exp.size() == num_variables);
+      for (int i = 0; i < num_variables; i++) {
+        msolve_gens->exps[pos * num_variables + i] = exp[i];
+      }
+      pos++;
+    }
+  }
+
+  msolve_gens->mpz_cfs = NULL;
+
+  return msolve_gens;
+}
+
+void FreeMSolveGensZp(data_gens_ff_t *msolve_gens) {
+  assert(msolve_gens->random_linear_form == NULL);
+  for (int i = 0; i < msolve_gens->nvars; i++) {
+    free(msolve_gens->vnames[i]);
+  }
+  free(msolve_gens->vnames);
+  free(msolve_gens->lens);
+  free(msolve_gens->exps);
+  free(msolve_gens->cfs);
+  assert(msolve_gens->mpz_cfs == NULL);
+
+  free(msolve_gens);
+}
+
+Polynomial GetPolynomial(int num_variables, const Json::Value& config) {
+  int num_terms = config.size();
+
+  Polynomial poly;
+  for (int i = 0; i < num_terms; i++) {
+    const auto &term_config = config[i];
+    std::vector<int32_t> exp(num_variables);
+    if (term_config.isMember("exp")) {
+      const auto &exp_config = term_config["exp"];
+      for (int j = 0; j < num_variables; j++) {
+        exp[j] = exp_config[j].asInt();
+      }
+    } else {
+      throw std::invalid_argument("Missing exponent");
+    }
+
+    int32_t coeff = 0;
+    if (term_config.isMember("coeff")) {
+      coeff = term_config["coeff"].asInt();
+    }
+
+    poly.emplace_back(exp, coeff);
+  }
+  return poly;
+}
+
+void ReadSystem(const std::filesystem::path &config_path, int32_t &field_char,
+                std::vector<std::string> &var_names,
+                std::vector<Polynomial> &generators) {
+  Json::Value config;
+  std::ifstream config_file(config_path);
+  config_file >> config;
+
+  int num_variables = 0;
+
+  if (config.isMember("var-names")) {
+    auto &var_names_config = config["var-names"];
+    num_variables = var_names_config.size();
+    for (int i = 0; i < num_variables; i++) {
+      var_names.push_back(var_names_config[i].asString());
+    }
+  } else {
+    throw std::invalid_argument("Missing variable names");
+  }
+
+  if (config.isMember("field-char")) {
+    field_char = config["field-char"].asInt();
+  } else {
+    throw std::invalid_argument("Missing field characteristic");
+  }
+
+  if (config.isMember("generators")) {
+    auto &generators_config = config["generators"];
+    int num_generators = generators_config.size();
+    for (int i = 0; i < num_generators; i++) {
+      generators.push_back(GetPolynomial(num_variables, generators_config[i]));
+    }
+  } else {
+    throw std::invalid_argument("Missing field generators");
+  }
+}
+
 
 int main() {
-  char input_file [] = "/home/hans/Program/Test/msolve-test/examples/cyclic5-16.ms";
-  char output_file [] = "/home/hans/Program/Test/msolve-test/examples/cyclic5-16.res";
+  data_gens_ff_t* gens = NULL;
+  {
+    int32_t field_char = -1;
+    std::vector<std::string> var_names;
+    std::vector<Polynomial> generators;
 
-  files_gb *files = (files_gb*) malloc(sizeof(files_gb));
-  if (files == NULL)
-    exit(1);
-  files->in_file = input_file;
-  files->bin_file = NULL;
-  files->out_file = output_file;
-  files->bin_out_file = NULL;
+    ReadSystem(std::filesystem::path(EXAMPLE_DIR) / "cyclic5-16.json",
+               field_char, var_names, generators);
+    gens = GetMSolveGens(field_char, var_names, generators);
+  }
+
+  char output_file [] = "/home/hans/Program/Test/msolve-test/examples/cyclic5-16.res";
 
   int32_t ht_size;
   int32_t nr_threads;
@@ -1294,14 +666,14 @@ int main() {
   int32_t info_level;
   int32_t pbm_file;
 
-  data_gens_ff_t *gens = allocate_data_gens();
-  {
-    int32_t nr_vars     = 0;
-    int32_t field_char  = 9001;
-    int32_t nr_gens     = 0;
-    msolve::get_data_from_file(files->in_file, &nr_vars, &field_char, &nr_gens, gens);
-  }
-
+  printf("nvars = %d\n", gens->nvars);
+  printf("elim = %d\n", gens->elim);
+  printf("ngens = %d\n", gens->ngens);
+  printf("nterms = %d\n", gens->nterms);
+  printf("field_char = %d\n", gens->field_char);
+  printf("change_var_order = %d\n", gens->change_var_order);
+  printf("linear_form_base_coef = %d\n", gens->linear_form_base_coef);
+  printf("rand_linear = %d\n", gens->rand_linear);
 
   const int32_t *lens = gens->lens;
   const int32_t *exps = gens->exps;
@@ -1390,5 +762,6 @@ int main() {
     exit(-1);
   }
   st->print_gb = 2;
-  msolve_internal::print_groebner_basis(files, gens, bs_qq, st, gens->field_char);
+
+  msolve_internal::print_groebner_basis(gens, bs_qq, st, gens->field_char);
 }
