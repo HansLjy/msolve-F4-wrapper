@@ -5,8 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <iostream>
 #include <fstream>
-#include <json/value.h>
 #include <stdexcept>
 #include <string>
 #include <gmp.h>
@@ -19,492 +19,6 @@ extern "C" {
 #include "msolve/msolve/msolve.h"
 
 }
-
-
-namespace msolve {
-
-static inline void display_monomial(FILE *file, data_gens_ff_t *gens, int64_t pos,
-                                    int32_t **bexp){
-  int32_t exp = 0;
-  for(int k = 0; k < gens->nvars - gens->elim; k++){
-    exp = (*bexp)[(pos)*(gens->nvars - gens->elim) + k];
-    if(exp > 0){
-      break;
-    }
-  }
-  if(exp == 0){
-    fprintf(file, "1");
-    return;
-  }
-  for(int k = 0; k < (gens->nvars - gens->elim); k++){
-    exp = (*bexp)[(pos)*(gens->nvars - gens->elim) + k];
-    if(exp > 0){
-      fprintf(file, "*");
-      if(exp==1){
-        fprintf(file, "%s", gens->vnames[k + gens->elim]);
-      }
-      else{
-        fprintf(file, "%s^%d",gens->vnames[k + gens->elim], exp);
-      }
-    }
-  }
-}
-
-static inline int32_t display_monomial_single(FILE *file, data_gens_ff_t *gens,
-                                              int64_t pos, int32_t **bexp){
-  int32_t exp = 0;
-  int32_t b = 0;
-  for(int k = 0; k < gens->nvars - gens->elim; k++){
-    exp = (*bexp)[(pos)*(gens->nvars - gens->elim) + k];
-    if(exp > 0){
-      break;
-    }
-  }
-  if(exp == 0){
-    fprintf(file, "1");
-    return 0;
-  }
-  for(int k = 0; k < gens->nvars - gens->elim; k++){
-    exp = (*bexp)[(pos)*(gens->nvars - gens->elim) + k];
-    if(exp > 0){
-      if(exp==1){
-        if(b){
-          fprintf(file, "*%s", gens->vnames[k + gens->elim]);
-        }
-        else{
-          fprintf(file, "%s", gens->vnames[k + gens->elim]);
-        }
-      }
-      else{
-        if(b){
-          fprintf(file, "*%s^%d",gens->vnames[k + gens->elim], exp);
-        }
-        else{
-          fprintf(file, "%s^%d",gens->vnames[k + gens->elim], exp);
-        }
-      }
-      b = 1;
-    }
-  }
-  return b;
-}
-
-
-static inline int32_t display_monomial_full(FILE *file, const int nv,
-                                            char **vnames,
-                                            int64_t pos, int32_t *bexp){
-  int32_t exp, b = 0;
-  for(int k = 0; k < nv; k++){
-    exp = (bexp)[(pos)*nv + k];
-    if(exp > 0){
-      if(exp==1){
-        if(b){
-          //          fprintf(file, "*%s", vnames[k]);
-          fprintf(file, "*x%d", k+1);
-        }
-        else{
-          //          fprintf(file, "%s", vnames[k]);
-          fprintf(file, "x%d", k+1);
-        }
-      }
-      else{
-        if(b){
-          fprintf(file, "*x%d^%d",k+1, exp);
-        }
-        else{
-          fprintf(file, "x%d^%d",k+1, exp);
-        }
-      }
-      b = 1;
-    }
-  }
-  if(b==0){
-    fprintf(file, "1");
-  }
-  return b;
-}
-
-static void print_msolve_polynomials_ff(
-  FILE *file,
-  const bi_t from,
-  const bi_t to,
-  const bs_t * const bs,
-  const ht_t * const ht,
-  const md_t *st,
-  char **vnames,
-  const int lead_ideal_only,
-  const int is_nf
-  )
-{
-  len_t i, j, k, idx;
-
-  len_t len   = 0;
-  hm_t *hm    = NULL;
-
-  const len_t nv  = ht->nv;
-  const len_t ebl = ht->ebl;
-  const len_t evl = ht->evl;
-
-  /* state context if full basis is printed */
-  if (is_nf == 0 && from == 0 && to == bs->lml) {
-    if (lead_ideal_only != 0) {
-      fprintf(file, "#Leading ideal data\n");
-    } else {
-      fprintf(file, "#Reduced Groebner basis data\n");
-    }
-    fprintf(file, "#---\n");
-    fprintf(file, "#field characteristic: %u\n", st->gfc);
-    fprintf(file, "#variable order:       ");
-    for (i = 0; i < nv-1; ++i) {
-      fprintf(file, "%s, ", vnames[i]);
-    }
-    fprintf(file, "%s\n", vnames[nv-1]);
-    if (st->nev == 0) {
-      fprintf(file, "#monomial order:       graded reverse lexicographical\n");
-    } else {
-      if (st->nev == 1) {
-        fprintf(file, "#monomial order:       eliminating first variable, blocks: graded reverse lexicographical\n");
-      } else {
-        fprintf(file, "#monomial order:       eliminating first %d variables, blocks: graded reverse lexicographical\n", st->nev);
-      }
-    }
-    if (bs->lml == 1) {
-      fprintf(file, "#length of basis:      1 element\n");
-    } else {
-      fprintf(file, "#length of basis:      %u elements sorted by increasing leading monomials\n", bs->lml);
-    }
-    fprintf(file, "#---\n");
-  }
-
-  int *evi    =   (int *)malloc((unsigned long)ht->nv * sizeof(int));
-  if (ebl == 0) {
-    for (i = 1; i < evl; ++i) {
-      evi[i-1]    =   i;
-    }
-  } else {
-    for (i = 1; i < ebl; ++i) {
-      evi[i-1]    =   i;
-    }
-    for (i = ebl+1; i < evl; ++i) {
-      evi[i-2]    =   i;
-    }
-  }
-
-  if (lead_ideal_only != 0) {
-    int ctr = 0;
-    fprintf(file, "[");
-    for (i = from; i < to; ++i) {
-      idx = bs->lmps[i];
-      if (bs->hm[idx] == NULL) {
-        fprintf(file, "0,\n");
-      } else {
-        hm  = bs->hm[idx]+OFFSET;
-        len = bs->hm[idx][LENGTH];
-        ctr = 0;
-        k = 0;
-        while (ctr == 0 && k < nv) {
-          if (ht->ev[hm[0]][evi[k]] > 0) {
-            fprintf(file, "%s^%u",vnames[k], ht->ev[hm[0]][evi[k]]);
-            ctr++;
-          }
-          k++;
-        }
-        for (;k < nv; ++k) {
-          if (ht->ev[hm[0]][evi[k]] > 0) {
-            fprintf(file, "*%s^%u",vnames[k], ht->ev[hm[0]][evi[k]]);
-            ctr++;
-          }
-        }
-        if (ctr == 0) {
-          fprintf(file, "1");
-        }
-        if (i < to-1) {
-          fprintf(file, ",\n");
-        } else {
-          fprintf(file, "]:\n");
-        }
-      }
-    }
-  } else {
-    fprintf(file, "[");
-    for (i = from; i < to; ++i) {
-      idx = bs->lmps[i];
-      if (bs->hm[idx] == NULL) {
-        fprintf(file, "0");
-      } else {
-        hm  = bs->hm[idx]+OFFSET;
-        len = bs->hm[idx][LENGTH];
-        switch (st->ff_bits) {
-        case 0 :
-          fprintf(file, "%u", bs->cf_32[bs->hm[idx][COEFFS]][0]);
-          break;
-        case 8:
-          fprintf(file, "%u", bs->cf_8[bs->hm[idx][COEFFS]][0]);
-          break;
-        case 16:
-          fprintf(file, "%u", bs->cf_16[bs->hm[idx][COEFFS]][0]);
-          break;
-        case 32:
-          fprintf(file, "%u", bs->cf_32[bs->hm[idx][COEFFS]][0]);
-          break;
-        }
-        for (k = 0; k < nv; ++k) {
-          if (ht->ev[hm[0]][evi[k]] > 0) {
-            fprintf(file, "*%s^%u",vnames[k], ht->ev[hm[0]][evi[k]]);
-          }
-        }
-        for (j = 1; j < len; ++j) {
-          switch (st->ff_bits) {
-          case 0:
-            fprintf(file, "+%u", bs->cf_32[bs->hm[idx][COEFFS]][j]);
-            break;
-          case 8:
-            fprintf(file, "+%u", bs->cf_8[bs->hm[idx][COEFFS]][j]);
-            break;
-          case 16:
-            fprintf(file, "+%u", bs->cf_16[bs->hm[idx][COEFFS]][j]);
-            break;
-          case 32:
-            fprintf(file, "+%u", bs->cf_32[bs->hm[idx][COEFFS]][j]);
-            break;
-          }
-          for (k = 0; k < nv; ++k) {
-            if (ht->ev[hm[j]][evi[k]] > 0) {
-              fprintf(file, "*%s^%u",vnames[k], ht->ev[hm[j]][evi[k]]);
-            }
-          }
-        }
-	    }
-	    if (i < to-1) {
-	      fprintf(file, ",\n");
-	    } else {
-	      fprintf(file, "]:\n");
-	    }
-    }
-  }
-  free(evi);
-}
-
-static void print_ff_nf_data(
-  const char *fn,
-  const char *mode,
-  const bi_t from,
-  const bi_t to,
-  const bs_t *bs,
-  const ht_t *ht,
-  const md_t *st,
-  const data_gens_ff_t *gens,
-  const int32_t print_gb)
-{
-  if (print_gb > 0) {
-    if(fn != NULL){
-      FILE *ofile = fopen(fn, mode);
-      print_msolve_polynomials_ff(ofile, from, to, bs, ht,
-                                  st, gens->vnames, 2-print_gb, 1);
-      fclose(ofile);
-    }
-    else{
-      print_msolve_polynomials_ff(stdout, from, to, bs, ht,
-                                  st, gens->vnames, 2-print_gb, 1);
-    }
-  }
-}
-
-static void print_ff_basis_data(
-  const char *fn,
-  const char *mode,
-  const bs_t *bs,
-  const ht_t *ht,
-  const md_t *st,
-  const data_gens_ff_t *gens,
-  const int32_t print_gb)
-{
-  if (print_gb > 0) {
-    if(fn != NULL){
-      FILE *ofile = fopen(fn, mode);
-      print_msolve_polynomials_ff(ofile, 0, bs->lml, bs, ht,
-                                  st, gens->vnames, 2-print_gb, 0);
-      fclose(ofile);
-    }
-    else{
-      print_msolve_polynomials_ff(stdout, 0, bs->lml, bs, ht,
-                                  st, gens->vnames, 2-print_gb, 0);
-    }
-  }
-}
-
-
-static void beginning_strterm_to_mpz(char *str, mpz_t *num, mpz_t *den){
-  /* fprintf(stderr, "TERM = %s\n", str); */
-  mpq_t tmp;
-  mpq_init(tmp);
-  mpz_set_ui(*num, 1);
-  mpz_set_ui(*den, 1);
-  size_t m = 0;
-  size_t len = strlen(str);
-  for(m = 0; m < len; m++){
-    if(str[m]=='*' || str[m]==',') break;
-  }
-  const size_t sz = m;
-  char *buf = (char *)malloc((sz+1) * sizeof(char));
-  for(long i = 0; i < sz; i++){
-    buf[i]=str[i];
-  }
-  buf[sz]='\0';
-
-  int b = mpq_set_str(tmp, buf, 10);
-  mpq_get_num(*num, tmp);
-  mpq_get_den(*den, tmp);
-  if(b!=0) {
-    if (buf[0] == '-') {
-      mpz_set_si(*num, -1);
-      mpz_set_si(*den, 1);
-    } else {
-      mpz_set_si(*num, 1);
-      mpz_set_si(*den, 1);
-    }
-  }
-  free(buf);
-  mpq_clear(tmp);
-}
-
-static void inner_strterm_to_mpz(char *str, mpz_t *num, mpz_t *den){
-  mpq_t tmp;
-  mpq_init(tmp);
-  mpz_set_ui(*num, 1);
-  mpz_set_ui(*den, 1);
-  size_t m = 0;
-  size_t len = strlen(str);
-  for(m = 0; m < len; m++){
-    if(str[m]=='*' || str[m]==',') break;
-  }
-  const size_t sz = m;
-  char *buf = (char *)malloc((sz+1) * sizeof(char));
-  for(long i = 1; i < sz; i++){
-    buf[i-1]=str[i];
-  }
-  buf[sz-1]='\0';
-
-  int b = mpq_set_str(tmp, buf, 10);
-  mpq_get_num(*num, tmp);
-  mpq_get_den(*den, tmp);
-  if(b!=0) {
-    mpz_set_si(*num, 1);
-    mpz_set_si(*den, 1);
-  }
-  if(str[0]=='-'){
-    mpz_neg(*num, *num);
-  }
-  free(buf);
-  mpq_clear(tmp);
-}
-
-static inline void display_gens_ff(FILE *fh, data_gens_ff_t *gens){
-  int64_t pos = 0;
-  int32_t c;
-  for(long i = 0; i < gens->ngens; i++){
-    for(long j = 0; j < gens->lens[i]-1; j++){
-      c = gens->cfs[pos+j];
-      if(c != 1){
-        fprintf(fh, "%d", c);
-        display_monomial(fh, gens, pos+j, &gens->exps);
-      }
-      else{
-        display_monomial_single(fh, gens, pos+j, &gens->exps);
-      }
-      fprintf(fh, "+");
-    }
-    c = gens->cfs[pos+gens->lens[i]-1];
-    if(c!= 1){
-      fprintf(fh, "%d*", c);
-      display_monomial(fh, gens, pos+gens->lens[i]-1, &gens->exps);
-    }
-    else{
-      int b = display_monomial_single(fh, gens, pos+gens->lens[i]-1, &gens->exps);
-      if(b==0){
-        fprintf(fh, "1");
-      }
-    }
-    pos+=gens->lens[i];
-    if(i < gens->ngens-1){
-      fprintf(fh,",\n");
-    }
-    else{
-      fprintf(fh,"\n");
-    }
-  }
-}
-
-static void display_gens_mpz(FILE *fh, data_gens_ff_t *gens){
-  long pos = 0, posex = 0;
-  for(long i = 0; i < gens->ngens; i++){
-    for(long j = 0; j < gens->lens[i]-1; j++){
-      if(mpz_cmp_ui(*(gens->mpz_cfs[pos+2*j]), 1) != 0){
-        mpz_out_str(fh, 10, *(gens->mpz_cfs[pos+2*j]));
-        display_monomial(fh, gens, posex+j, &gens->exps);
-      }
-      else{
-        display_monomial_single(fh, gens, posex+j, &gens->exps);
-      }
-      if(mpz_cmp_ui(*(gens->mpz_cfs[pos+2*(j+1)]), 0) > 0){
-        fprintf(fh, "+");
-      }
-    }
-    if(mpz_cmp_ui(*(gens->mpz_cfs[pos+ 2*(gens->lens[i] -1)]), 1) != 0){
-      mpz_out_str(fh, 10, *(gens->mpz_cfs[pos+2*(gens->lens[i]-1)]));
-      display_monomial(fh, gens, posex+(gens->lens[i]-1), &gens->exps);
-    }
-    else{
-      int b = display_monomial_single(fh, gens, posex+gens->lens[i]-1, &gens->exps);
-      if(b==0){
-        fprintf(fh, "1");
-      }
-    }
-    pos+=2*gens->lens[i];
-    posex+=gens->lens[i];
-    if(i < gens->ngens-1){
-      fprintf(fh,",\n");
-    }
-    else{
-      fprintf(fh,"\n");
-    }
-  }
-}
-
-static inline void display_gens(FILE *fh, data_gens_ff_t *gens){
-  for(int i = 0; i < gens->nvars-1; i++){
-    fprintf(fh, "%s, ", gens->vnames[i]);
-  }
-  fprintf(fh, "%s\n", gens->vnames[gens->nvars-1]);
-  fprintf(fh, "%d\n", gens->field_char);
-  if(gens->field_char > 0){
-    display_gens_ff(fh, gens);
-  }
-  else{
-    display_gens_mpz(fh, gens);
-  }
-}
-
-}
-
-namespace msolve_internal {
-
-inline void print_groebner_basis(const data_gens_ff_t *gens,
-                                 const bs_t *const bs, md_t *md,
-                                 const int32_t fc) {
-  if (md->print_gb) {
-    int32_t gfc = md->gfc;
-    md->gfc = fc;
-    msolve::print_ff_basis_data(NULL, "w", bs, bs->ht, md, gens,
-                                md->print_gb);
-
-    md->gfc = gfc;
-  }
-}
-
-
-} // namespace msolve_internal
-
 
 using Monomial = std::vector<int32_t>;
 using Polynomial = std::vector<std::pair<Monomial, int32_t>>;
@@ -641,6 +155,66 @@ void ReadSystem(const std::filesystem::path &config_path, int32_t &field_char,
   }
 }
 
+int32_t ParseCoeff(int32_t ff_bits, const bs_t *const bs, hm_t coeff_array_idx, len_t idx) {
+  switch (ff_bits) {
+  case 8:
+    return bs->cf_8[coeff_array_idx][idx];
+  case 16:
+    return bs->cf_16[coeff_array_idx][idx];
+  default:
+    return bs->cf_32[coeff_array_idx][idx];
+  }
+}
+
+void ParseMSolveGroebnerBasis(const data_gens_ff_t *gens, const bs_t *const bs,
+                              md_t *md,
+                              std::vector<Polynomial> &groebner_basis) {
+  // Our assumption: GRevLex order, no elimination block.
+  int num_variables = gens->nvars;
+
+  for (int i = 0; i < bs->lml; i++) {
+    // lml is the number of leading monomials = number of basis since reduced.
+
+    // bs_t stores the monomials and coefficients together.
+    // The real data is stored in bs_t.ht and bs_t stores the index
+
+    // bs->lmps[i] is the index for the i-th polynomial, denoted by idx.
+    //     It can be used to access the hash table for further info.
+    // bs->hm[idx] stores all the monomials, with meta-data
+    // bs->hm[idx][LENGTH] is the number of monomials
+    // bs->hm[idx][COEFFS] is the index (denoted by coeff_array_idx) to the
+    //     coefficients array. The coefficients for the i-th term can be
+    //     accessed by bs->cf_XX[coeff_array_idx][i].
+    // bs->hm[idx][OFFSET + i] is the index (denoted by exponents_idx) to
+    //     the exponents of the i-th term. The exponent for x_j (j starts
+    //     at 0) can be accessed by bs->ht->ev[exponents_idx][j + 1]. (+1
+    //     because ev also stores total degree)
+
+    auto polynomial_idx = bs->lmps[i];
+    if (bs->hm[polynomial_idx] == NULL) {
+      groebner_basis.emplace_back(); // The zero polynomial
+    } else {
+      Polynomial polynomial;
+
+      auto num_terms = bs->hm[polynomial_idx][LENGTH];
+      auto coeff_array_idx = bs->hm[polynomial_idx][COEFFS];
+
+      for (int i = 0; i < num_terms; i++) {
+        int32_t coeff = ParseCoeff(md->ff_bits, bs, coeff_array_idx, i);
+
+        auto exponents_idx = bs->hm[polynomial_idx][OFFSET + i];
+        Monomial monomial(num_variables);
+        for (int j = 0; j < num_variables; j++) {
+          monomial[j] = bs->ht->ev[exponents_idx][j + 1];
+        }
+        polynomial.emplace_back(monomial, coeff);
+      }
+
+      groebner_basis.push_back(polynomial);
+    }
+  }
+}
+
 
 int main() {
   data_gens_ff_t* gens = NULL;
@@ -763,5 +337,21 @@ int main() {
   }
   st->print_gb = 2;
 
-  msolve_internal::print_groebner_basis(gens, bs_qq, st, gens->field_char);
+  std::vector<Polynomial> groebner_basis;
+  ParseMSolveGroebnerBasis(gens, bs_qq, st, groebner_basis);
+
+  for (const auto &polynomial : groebner_basis) {
+    for (const auto &[monomial, coeff] : polynomial) {
+      std::cout << " + (" << coeff << ") ";
+      for (int i = 0; i < gens->nvars; i++) {
+        if (monomial[i] > 0) {
+          std::cout << gens->vnames[i];
+          if (monomial[i] > 1) {
+            std::cout << "^" << monomial[i];
+          }
+        }
+      }
+    }
+    std::cout << std::endl;
+  }
 }
